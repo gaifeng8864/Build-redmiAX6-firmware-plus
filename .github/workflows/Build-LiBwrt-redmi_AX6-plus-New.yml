@@ -78,6 +78,10 @@ jobs:
     # ✅ 修复 bypass（必须保留）
     - name: Fix bypass DNS_DIR
       run: |
+        if ! grep -q '^CONFIG_PACKAGE_luci-app-bypass=y' "$CONFIG_FILE"; then
+          echo "SKIP: luci-app-bypass not enabled in $CONFIG_FILE"
+          exit 0
+        fi
         cd openwrt
         file=$(find -L . -path '*/luci-app-bypass/root/etc/init.d/bypass' -type f -print -quit)
         [ -n "$file" ] || { echo "ERROR:luci-app-bypass init.d not found!"; exit 1; }
@@ -89,6 +93,10 @@ jobs:
     - name: Apply guarded Bypass Sniffing v1 patch
       run: |
         set -euo pipefail
+        if ! grep -q '^CONFIG_PACKAGE_luci-app-bypass=y' "$CONFIG_FILE"; then
+          echo "SKIP: luci-app-bypass not enabled in $CONFIG_FILE"
+          exit 0
+        fi
         pkg="openwrt/feeds/kiddin9/luci-app-bypass"
         test -f "$pkg/Makefile" || { echo "ERROR: Bypass feed missing"; exit 1; }
         bash PATCH/bypass-sniff-v1/apply.sh "$pkg"
