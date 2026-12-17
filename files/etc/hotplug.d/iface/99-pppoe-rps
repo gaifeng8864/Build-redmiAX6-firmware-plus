@@ -1,0 +1,9 @@
+#!/bin/sh
+# 原值: rps_cpus=0; 默认路由 initcwnd=10
+# 功能: 保持物理口 NSS 硬件加速不变，仅对虚拟接口 pppoe-wan 启用四核 RPS (0xf)，并为默认路由设置 initcwnd=32 加速跨洋起播（不设 initrwnd，由 tcp_rmem 默认 4M 自动通告 2MiB 初始接收窗口）
+if [ "$ACTION" = "ifup" ] && [ "$INTERFACE" = "wan" ]; then
+  [ -f /sys/class/net/pppoe-wan/queues/rx-0/rps_cpus ] && echo f > /sys/class/net/pppoe-wan/queues/rx-0/rps_cpus
+  [ -e /sys/module/sch_fq ] && sysctl -qw net.core.default_qdisc=fq
+  DEF_ROUTE=$(ip -4 route show default dev pppoe-wan 2>/dev/null | head -n 1 | sed -E 's/[[:space:]]+(initcwnd|initrwnd)[[:space:]]+[0-9]+//g')
+  [ -n "$DEF_ROUTE" ] && ip -4 route replace $DEF_ROUTE initcwnd 32 2>/dev/null || true
+fi

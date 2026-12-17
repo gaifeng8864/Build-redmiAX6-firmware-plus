@@ -109,6 +109,26 @@ jobs:
         grep -Fq 'TMP="$TMPDIR/config.json"' "$installed"
         echo "PASS: Bypass atomic Xray JSON generator installed"    
 
+    # ✅ PassWall2 通用加固与性能补丁（防 TXT 泄露、清理 /tmp/bak_v2ray、挂载 guard、GOGC/GOMEMLIMIT）
+    - name: Apply guarded PassWall2 patches
+      run: |
+        set -euo pipefail
+        if ! grep -q '^CONFIG_PACKAGE_luci-app-passwall2=y' "$CONFIG_FILE"; then
+          echo "SKIP: luci-app-passwall2 not enabled in $CONFIG_FILE"
+          exit 0
+        fi
+        bash PATCH/passwall2/apply.sh openwrt/feeds/kiddin9/luci-app-passwall2
+
+    # ✅ 注入 AX6 通用 sysctl / pppoe-rps / v6_guard / 禁用冗余服务（不含任何私密凭据）
+    - name: Overlay AX6 generic optimizations
+      run: |
+        set -euo pipefail
+        mkdir -p openwrt/files
+        rsync -a files/ openwrt/files/
+        chmod +x openwrt/files/etc/hotplug.d/iface/99-pppoe-rps \
+                 openwrt/files/etc/passwall2_v6_guard.sh \
+                 openwrt/files/etc/uci-defaults/98-ax6-hardening
+
     # ✅ WiFi 修复（根因方案：仅设置密码）
     - name: Fix WiFi (set password)
       run: |
@@ -129,10 +149,11 @@ jobs:
 
         chmod +x openwrt/files/etc/uci-defaults/99-wifi-password
 
-    # ✅ 加载配置
+    # ✅ 加载配置（启用 kmod-sched 以提供 sch_fq.ko）
     - name: Load config
       run: |
         cp $CONFIG_FILE openwrt/.config
+        grep -q '^CONFIG_PACKAGE_kmod-sched=y' openwrt/.config || echo 'CONFIG_PACKAGE_kmod-sched=y' >> openwrt/.config
 
     # ✅ SSH 调试入口
     - name: SSH connection to Actions
