@@ -1,5 +1,5 @@
 #!/bin/sh
-for s in miniupnpd passwall2_server xray; do
+for s in miniupnpd passwall2_server xray set-irq-affinity; do
     [ -x "/etc/init.d/$s" ] && /etc/init.d/$s disable 2>/dev/null || true
 done
 exit 0
