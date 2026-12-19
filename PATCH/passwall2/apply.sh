@@ -39,4 +39,39 @@ if ! grep -q 'GOMEMLIMIT=' "$APP_SH"; then
 fi
 grep -q 'GOMEMLIMIT=140MiB' "$APP_SH"
 
+# 5. Enable chinadns-ng dual-upstream failover & stale cache
+if ! grep -q 'cache-stale 3600' "$APP_SH"; then
+  awk '
+  /^run_ipset_chinadns_ng\(\)/ { in_fn=1 }
+  in_fn && /cat <<-EOF > \$config_file/ {
+      print "\tlocal _up=\"${proto}://${server_dns}\""
+      print "\tif [ \"${proto}\" = \"udp\" ] && [ -r /tmp/resolv.conf.d/resolv.conf.auto ]; then"
+      print "\t\tlocal _n=1"
+      print "\t\twhile read _k _ns; do"
+      print "\t\t\tcase \"${_k}:${_ns}\" in"
+      print "\t\t\t\tnameserver:[0-9]*.*.*.*)"
+      print "\t\t\t\t\tif [ \"${_ns}#53\" != \"${server_dns}\" ]; then"
+      print "\t\t\t\t\t\t_up=\"${_up},udp://${_ns}#53\""
+      print "\t\t\t\t\t\t_n=$((_n + 1))"
+      print "\t\t\t\t\t\t[ \"$_n\" -ge 2 ] && break"
+      print "\t\t\t\t\tfi"
+      print "\t\t\t\t\t;;"
+      print "\t\t\tesac"
+      print "\t\tdone < /tmp/resolv.conf.d/resolv.conf.auto"
+      print "\tfi"
+  }
+  in_fn { gsub(/\$\{proto\}:\/\/\$\{server_dns\}/, "${_up}") }
+  { print }
+  in_fn && /group-ipset \$\{vps_set_names\}/ {
+      print "\t\tcache 4096"
+      print "\t\tcache-stale 3600"
+      print "\t\tcache-refresh 20"
+      print "\t\ttimeout-sec 2"
+  }
+  in_fn && /^}/ { in_fn=0 }
+  ' "$APP_SH" > "${APP_SH}.tmp" && mv "${APP_SH}.tmp" "$APP_SH" && chmod 755 "$APP_SH"
+fi
+grep -q 'cache-stale 3600' "$APP_SH"
+grep -q 'china-dns \${_up}' "$APP_SH"
+
 echo "PASS: PassWall2 build-time patches applied and verified"
