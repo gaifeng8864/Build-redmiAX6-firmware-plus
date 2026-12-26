@@ -31,8 +31,11 @@ if uci -q get dhcp.@dnsmasq[0] >/dev/null 2>&1; then
 fi
 
 # 5. Tighten uhttpd to LAN IP only when still at factory default 0.0.0.0:80
+# Strip CIDR suffix (e.g. 192.168.6.1/24 -> 192.168.6.1) in OpenWrt 25.12
 if uci -q get uhttpd.main.listen_http 2>/dev/null | grep -qw '0.0.0.0:80'; then
-    LAN_IP=$(uci -q get network.lan.ipaddr 2>/dev/null || echo '192.168.6.1')
+    LAN_IP=$(uci -q get network.lan.ipaddr 2>/dev/null | awk '{print $1}')
+    LAN_IP="${LAN_IP%%/*}"
+    [ -n "$LAN_IP" ] || LAN_IP='192.168.6.1'
     uci -q delete uhttpd.main.listen_http
     uci add_list uhttpd.main.listen_http="${LAN_IP}:80"
     uci commit uhttpd
