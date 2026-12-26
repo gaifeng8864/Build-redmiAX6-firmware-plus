@@ -18,7 +18,7 @@ fi
 grep -q 'patched_no_txt_leak' "$UTIL_XRAY"
 grep -q 'action = "return", rCode = 0' "$UTIL_XRAY"
 
-# 2. Hook PSW2_V6_GUARD & PSW2_QUIC_GUARD into nftables.sh
+# 2. Hook PSW2_V6_GUARD, PSW2_QUIC_GUARD & A-4 fast paths into nftables.sh
 test -f "$NFT_SH"
 if ! grep -q 'passwall2_v6_guard.sh' "$NFT_SH"; then
   sed -i '/^[[:space:]]*add_firewall_rule$/a \\t[ -x /etc/passwall2_v6_guard.sh ] \&\& /etc/passwall2_v6_guard.sh apply' "$NFT_SH"
@@ -73,5 +73,12 @@ if ! grep -q 'cache-stale 3600' "$APP_SH"; then
 fi
 grep -q 'cache-stale 3600' "$APP_SH"
 grep -q 'china-dns \${_up}' "$APP_SH"
+
+# 6. Only launch lease2hosts.sh polling daemon when ACL is enabled
+if ! grep -q 'acl_enable_lease2hosts' "$APP_SH"; then
+  sed -i 's|^\([[:space:]]*\)\$APP_PATH/lease2hosts\.sh > /dev/null 2>&1 &$|\1[ "$(config_n_get @global[0] acl_enable 0)" = "1" ] \&\& { $APP_PATH/lease2hosts.sh > /dev/null 2>&1 \& } # acl_enable_lease2hosts|' "$APP_SH"
+fi
+grep -q 'acl_enable_lease2hosts' "$APP_SH"
+sh -n "$APP_SH"
 
 echo "PASS: PassWall2 build-time patches applied and verified"

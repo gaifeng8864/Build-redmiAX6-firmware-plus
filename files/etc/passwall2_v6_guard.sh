@@ -1,7 +1,23 @@
 #!/bin/sh
-# PassWall2 方案B(ULA+NAT6) 海外IPv6字面量防泄露守卫 + 海外QUIC(<1ms拒绝) + 刷机恢复自愈脚本
+# PassWall2 方案B(ULA+NAT6) 海外IPv6字面量防泄露守卫 + 海外QUIC(<1ms拒绝) + O(1)快路径/rp_filter/外层443 raw notrack + 刷机恢复自愈脚本
+
+_del_opt_rules() {
+    local _chain="$1" _h
+    for _h in $(nft -a list chain inet passwall2 "$_chain" 2>/dev/null | awk '/comment "PSW2_OPT_/ { print $NF }'); do
+        nft delete rule inet passwall2 "$_chain" handle "$_h" 2>/dev/null || true
+    done
+}
+
 apply_v6_guard() {
     nft list table inet passwall2 >/dev/null 2>&1 || return 0
+
+    # 1. Restore loose rp_filter=2 on WAN interfaces (keep all/default/br-lan/lo=0 for TPROXY)
+    local _iface
+    for _iface in pppoe-wan wan eth0 eth1 eth2 eth3 eth4; do
+        [ -w "/proc/sys/net/ipv4/conf/${_iface}/rp_filter" ] && echo 2 > "/proc/sys/net/ipv4/conf/${_iface}/rp_filter" 2>/dev/null
+    done
+
+    # 2. Original IPv6 literal guard & QUIC fast-reject guard
     nft add chain inet passwall2 PSW2_V6_GUARD '{ type filter hook forward priority filter - 1; policy accept; }' 2>/dev/null || true
     nft flush chain inet passwall2 PSW2_V6_GUARD
     nft add rule inet passwall2 PSW2_V6_GUARD meta nfproto != ipv6 accept
@@ -19,6 +35,49 @@ apply_v6_guard() {
     nft add chain inet passwall2 PSW2_QUIC_GUARD '{ type filter hook input priority filter - 1; policy accept; }' 2>/dev/null || true
     nft flush chain inet passwall2 PSW2_QUIC_GUARD
     nft add rule inet passwall2 PSW2_QUIC_GUARD meta nfproto ipv4 meta mark 0x50005732 udp dport 443 counter reject with icmp type port-unreachable comment '"PSW2_REJECT_OVERSEAS_QUIC"'
+
+    # 3. Clean previous PSW2_OPT_* rules for idempotency
+    _del_opt_rules mangle_prerouting
+    _del_opt_rules mangle_output
+    _del_opt_rules PSW2_MANGLE
+
+    local _tproxy_port
+    _tproxy_port=$(nft list chain inet passwall2 PSW2_MANGLE 2>/dev/null | sed -n 's/.*tproxy ip to :\([0-9][0-9]*\).*/\1/p' | head -n 1)
+    [ -n "$_tproxy_port" ] || _tproxy_port=2001
+
+    # 4. mangle_output O(1) bypass for loopback & VPS outer tunnel
+    nft insert rule inet passwall2 mangle_output ip daddr @psw2_vps counter return comment '"PSW2_OPT_VPS"'
+    nft insert rule inet passwall2 mangle_output oif '"lo"' counter return comment '"PSW2_OPT_LO"'
+
+    # 5. mangle_prerouting untracked shortcut right after PSW2_SOCKET
+    local _h_sock
+    _h_sock=$(nft -a list chain inet passwall2 mangle_prerouting 2>/dev/null | awk '/comment "PSW2_SOCKET"/ { print $NF; exit }')
+    if [ -n "$_h_sock" ]; then
+        nft add rule inet passwall2 mangle_prerouting position "$_h_sock" ct state untracked counter accept comment '"PSW2_OPT_UNTRACKED"'
+    else
+        nft insert rule inet passwall2 mangle_prerouting ct state untracked counter accept comment '"PSW2_OPT_UNTRACKED"'
+    fi
+
+    # 6. PSW2_MANGLE O(1) shortcuts right after dport 53 rules (reverse insert after anchor)
+    local _h_dns
+    _h_dns=$(nft -a list chain inet passwall2 PSW2_MANGLE 2>/dev/null | awk '/dport 53 / { h=$NF } END { print h }')
+    if [ -n "$_h_dns" ]; then
+        nft add rule inet passwall2 PSW2_MANGLE position "$_h_dns" meta l4proto '{ tcp, udp }' ip daddr 198.18.0.0/16 meta mark 0x50005732 counter tproxy ip to :"$_tproxy_port" accept comment '"PSW2_OPT_FAKEIP_TPROXY"'
+        nft add rule inet passwall2 PSW2_MANGLE position "$_h_dns" meta l4proto '{ tcp, udp }' ip daddr 198.18.0.0/16 counter jump PSW2_RULE comment '"PSW2_OPT_FAKEIP_MARK"'
+        nft add rule inet passwall2 PSW2_MANGLE position "$_h_dns" ct state '{ established, related }' ct mark 0 counter return comment '"PSW2_OPT_CT_DIRECT"'
+        nft add rule inet passwall2 PSW2_MANGLE position "$_h_dns" meta l4proto '{ tcp, udp }' ct mark 0x50005732 counter meta mark set 0x50005732 tproxy ip to :"$_tproxy_port" accept comment '"PSW2_OPT_CT_TPROXY"'
+    fi
+
+    # 7. Bidirectional raw notrack for outer VPS:443 tunnel (guarded by fw4 input_wan untracked accept)
+    if nft list chain inet fw4 input_wan 2>/dev/null | grep -q 'ct state untracked'; then
+        nft add chain inet passwall2 PSW2_RAW_OUTPUT '{ type filter hook output priority raw - 1; policy accept; }' 2>/dev/null || true
+        nft flush chain inet passwall2 PSW2_RAW_OUTPUT
+        nft add rule inet passwall2 PSW2_RAW_OUTPUT ip daddr @psw2_vps tcp dport 443 counter notrack comment '"PSW2_OPT_RAW_OUT"'
+
+        nft add chain inet passwall2 PSW2_RAW_PREROUTING '{ type filter hook prerouting priority raw - 1; policy accept; }' 2>/dev/null || true
+        nft flush chain inet passwall2 PSW2_RAW_PREROUTING
+        nft add rule inet passwall2 PSW2_RAW_PREROUTING ip saddr @psw2_vps tcp sport 443 socket wildcard 0 counter notrack comment '"PSW2_OPT_RAW_IN"'
+    fi
 }
 
 patch_passwall2_files() {
@@ -69,6 +128,10 @@ patch_passwall2_files() {
         }
         in_fn && /^}/ { in_fn=0 }
         ' /usr/share/passwall2/app.sh > /tmp/app.sh.patched && mv /tmp/app.sh.patched /usr/share/passwall2/app.sh && chmod 755 /usr/share/passwall2/app.sh
+        changed=1
+    fi
+    if [ -f /usr/share/passwall2/app.sh ] && ! grep -q 'acl_enable_lease2hosts' /usr/share/passwall2/app.sh; then
+        sed -i 's|^\([[:space:]]*\)\$APP_PATH/lease2hosts\.sh > /dev/null 2>&1 &$|\1[ "$(config_n_get @global[0] acl_enable 0)" = "1" ] \&\& { $APP_PATH/lease2hosts.sh > /dev/null 2>&1 \& } # acl_enable_lease2hosts|' /usr/share/passwall2/app.sh
         changed=1
     fi
     return $changed

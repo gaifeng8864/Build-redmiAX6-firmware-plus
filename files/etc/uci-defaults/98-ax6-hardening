@@ -1,5 +1,60 @@
 #!/bin/sh
-for s in miniupnpd passwall2_server xray set-irq-affinity; do
+# 1. Disable redundant daemons/services
+for s in miniupnpd passwall2_server xray set-irq-affinity packet_steering smp_affinity urngd; do
     [ -x "/etc/init.d/$s" ] && /etc/init.d/$s disable 2>/dev/null || true
 done
+
+# 2. Remove unused kernel module autoloads pulled in by base/firewall4/ppp dependencies (never runtime rmmod)
+for m in 09-crypto-arc4 09-crypto-sha3 09-crypto-user 25-nls-utf8 34-ifb \
+         70-sched-core 99-net-selftests lib-textsearch macvlan mppe \
+         nf-conntrack-netlink nf-flow nf-log nft-fullcone nft-offload qca-nss-crypto; do
+    rm -f "/etc/modules.d/$m"
+done
+
+# 3. NSS & pbuf baseline (idempotent, never overwrite user backup values)
+if uci -q get pbuf.opt >/dev/null 2>&1; then
+    [ -n "$(uci -q get pbuf.opt.n2h_queue_limit_core0)" ] || uci set pbuf.opt.n2h_queue_limit_core0='2048'
+    [ -n "$(uci -q get pbuf.opt.n2h_queue_limit_core1)" ] || uci set pbuf.opt.n2h_queue_limit_core1='2048'
+    uci commit pbuf
+fi
+if uci -q get nss.general >/dev/null 2>&1; then
+    uci set nss.general.enable_log='0'
+    uci commit nss
+fi
+
+# 4. Prevent dnsmasq (:53 and PassWall2 :2004 copy) from binding WAN interfaces
+if uci -q get dhcp.@dnsmasq[0] >/dev/null 2>&1; then
+    if ! uci -q get dhcp.@dnsmasq[0].notinterface 2>/dev/null | grep -qw 'pppoe-wan'; then
+        uci add_list dhcp.@dnsmasq[0].notinterface='pppoe-wan'
+        uci commit dhcp
+    fi
+fi
+
+# 5. Tighten uhttpd to LAN IP only when still at factory default 0.0.0.0:80
+if uci -q get uhttpd.main.listen_http 2>/dev/null | grep -qw '0.0.0.0:80'; then
+    LAN_IP=$(uci -q get network.lan.ipaddr 2>/dev/null || echo '192.168.6.1')
+    uci -q delete uhttpd.main.listen_http
+    uci add_list uhttpd.main.listen_http="${LAN_IP}:80"
+    uci commit uhttpd
+fi
+
+# 6. Disable unused WAN->LAN IPSec/ISAKMP fw4 rules and unreachable ecm_rate_limit include
+if [ -f /etc/config/firewall ]; then
+    for idx in $(uci show firewall 2>/dev/null | awk -F'[.=]' '/\.name=.*(Allow-IPSec-ESP|Allow-ISAKMP)/ {print $2}'); do
+        uci set "firewall.${idx}.enabled=0"
+    done
+    uci -q get firewall.qcanssecm >/dev/null 2>&1 && uci set firewall.qcanssecm.enabled='0'
+    uci commit firewall
+fi
+
+# 7. Wi-Fi client compatibility (Xiaomi 8 series reconnect stability; respects user backup)
+if [ -f /etc/config/wireless ]; then
+    for iface in $(uci show wireless 2>/dev/null | awk -F'[.=]' '/=wifi-iface$/ {print $2}'); do
+        [ -n "$(uci -q get wireless.${iface}.disassoc_low_ack)" ] || uci set "wireless.${iface}.disassoc_low_ack=0"
+        [ -n "$(uci -q get wireless.${iface}.ieee80211w)" ] || uci set "wireless.${iface}.ieee80211w=0"
+    done
+    uci commit wireless
+fi
+
+sync
 exit 0

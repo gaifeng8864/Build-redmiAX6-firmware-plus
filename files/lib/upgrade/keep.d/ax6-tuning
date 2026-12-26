@@ -1,0 +1,4 @@
+/etc/sysctl.conf
+/etc/hotplug.d/iface/99-pppoe-rps
+/etc/passwall2_v6_guard.sh
+/usr/share/nftables.d/chain-pre/input_wan/10-vps-notrack.nft

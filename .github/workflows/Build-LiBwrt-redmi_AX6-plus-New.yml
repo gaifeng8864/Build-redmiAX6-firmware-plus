@@ -109,7 +109,7 @@ jobs:
         grep -Fq 'TMP="$TMPDIR/config.json"' "$installed"
         echo "PASS: Bypass atomic Xray JSON generator installed"    
 
-    # ✅ PassWall2 通用加固与性能补丁（防 TXT 泄露、清理 /tmp/bak_v2ray、挂载 guard、GOGC/GOMEMLIMIT）
+    # ✅ PassWall2 通用加固与性能补丁（防 TXT 泄露、清理 /tmp/bak_v2ray、挂载 guard、GOGC/GOMEMLIMIT、chinadns stale、条件启动 lease2hosts）
     - name: Apply guarded PassWall2 patches
       run: |
         set -euo pipefail
@@ -119,7 +119,7 @@ jobs:
         fi
         bash PATCH/passwall2/apply.sh openwrt/feeds/kiddin9/luci-app-passwall2
 
-    # ✅ 注入 AX6 通用 sysctl / pppoe-rps / v6_guard / 禁用冗余服务（不含任何私密凭据）
+    # ✅ 注入 AX6 通用 sysctl / pppoe-rps / v6_guard / fw4 notrack / 73-sched / keep.d / 98-ax6-hardening（不含任何私密凭据）
     - name: Overlay AX6 generic optimizations
       run: |
         set -euo pipefail
@@ -128,6 +128,9 @@ jobs:
         chmod +x openwrt/files/etc/hotplug.d/iface/99-pppoe-rps \
                  openwrt/files/etc/passwall2_v6_guard.sh \
                  openwrt/files/etc/uci-defaults/98-ax6-hardening
+        chmod 644 openwrt/files/etc/modules.d/73-sched \
+                  openwrt/files/lib/upgrade/keep.d/ax6-tuning \
+                  openwrt/files/usr/share/nftables.d/chain-pre/input_wan/10-vps-notrack.nft
 
     # ✅ WiFi 修复（根因方案：仅设置密码）
     - name: Fix WiFi (set password)
@@ -163,11 +166,31 @@ jobs:
         TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
 
-    # ✅ 下载依赖
+    # ✅ 下载依赖并执行 AX6 原厂分区防变砖、SKB 2304、PCRE2 JIT 与去冗余硬门禁校验
     - name: Download packages
       run: |
+        set -euo pipefail
         cd openwrt
         make defconfig
+        grep -qx 'CONFIG_TARGET_qualcommax_ipq807x_DEVICE_redmi_ax6-stock=y' .config || { echo "ERROR: Not redmi_ax6-stock! Refusing to build expanded-layout image."; exit 1; }
+        grep -qx 'CONFIG_SKB_RECYCLE_SIZE_2304=y' .config || { echo "ERROR: SKB_RECYCLE_SIZE_2304 not set!"; exit 1; }
+        grep -qx 'CONFIG_KERNEL_SKB_RECYCLE_SIZE=2304' .config || { echo "ERROR: KERNEL_SKB_RECYCLE_SIZE!=2304!"; exit 1; }
+        grep -qx 'CONFIG_PCRE2_JIT_ENABLED=y' .config || { echo "ERROR: PCRE2_JIT_ENABLED not set!"; exit 1; }
+        grep -qx 'CONFIG_PACKAGE_hostapd-basic-openssl=y' .config || { echo "ERROR: hostapd-basic-openssl not enabled!"; exit 1; }
+        ! grep -qx 'CONFIG_PACKAGE_wpad-basic-openssl=y' .config || { echo "ERROR: wpad-basic-openssl unexpectedly enabled!"; exit 1; }
+        for forbidden in \
+          CONFIG_PACKAGE_kmod-qca-nss-crypto \
+          CONFIG_PACKAGE_nss-eip-firmware \
+          CONFIG_PACKAGE_kmod-nss-ifb \
+          CONFIG_PACKAGE_kmod-qca-nss-drv-netlink \
+          CONFIG_PACKAGE_urngd \
+          CONFIG_PACKAGE_luci-app-upnp \
+          CONFIG_PACKAGE_miniupnpd-nftables \
+          CONFIG_KERNEL_MPTCP \
+          CONFIG_KERNEL_CGROUPS; do
+          ! grep -qx "${forbidden}=y" .config || { echo "ERROR: Forbidden option ${forbidden}=y!"; exit 1; }
+        done
+        echo "PASS: All AX6 stock-layout, SKB 2304, PCRE2 JIT & debloat invariants verified"
         make download -j$(nproc)
 
     # ✅ 编译固件
