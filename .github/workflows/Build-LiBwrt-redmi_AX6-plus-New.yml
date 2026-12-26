@@ -68,13 +68,15 @@ jobs:
           cat "$FEEDS_CONF" >> openwrt/feeds.conf.default
         fi
 
-    # ✅ 更新 feeds（强制 xray-core 跟随 kiddin9 与 luci-app-passwall2 同源对齐）
+    # ✅ 更新 feeds（先从 kiddin9 安装 xray-core，确保与 luci-app-passwall2 同源对齐）
     - name: Update feeds
       run: |
+        set -euo pipefail
         cd openwrt
         ./scripts/feeds update -a
+        ./scripts/feeds install -p kiddin9 xray-core
         ./scripts/feeds install -a
-        ./scripts/feeds install -f -p kiddin9 xray-core
+        test -f package/feeds/kiddin9/xray-core/Makefile
 
     # ✅ 修复 bypass（必须保留）
     - name: Fix bypass DNS_DIR
