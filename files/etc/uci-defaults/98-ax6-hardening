@@ -41,12 +41,21 @@ if uci -q get uhttpd.main.listen_http 2>/dev/null | grep -qw '0.0.0.0:80'; then
     uci commit uhttpd
 fi
 
-# 6. Disable unused WAN->LAN IPSec/ISAKMP fw4 rules and unreachable ecm_rate_limit include
+# 6. Disable unused WAN->LAN IPSec/ISAKMP fw4 rules, unreachable ecm_rate_limit include, and block LAN->WAN DoT (TCP/UDP 853)
 if [ -f /etc/config/firewall ]; then
     for idx in $(uci show firewall 2>/dev/null | awk -F'[.=]' '/\.name=.*(Allow-IPSec-ESP|Allow-ISAKMP)/ {print $2}'); do
         uci set "firewall.${idx}.enabled=0"
     done
     uci -q get firewall.qcanssecm >/dev/null 2>&1 && uci set firewall.qcanssecm.enabled='0'
+    if ! uci -q get firewall.block_dot_853 >/dev/null 2>&1; then
+        uci set firewall.block_dot_853=rule
+        uci set firewall.block_dot_853.name='Block-LAN-DoT-853'
+        uci set firewall.block_dot_853.src='lan'
+        uci set firewall.block_dot_853.dest='wan'
+        uci set firewall.block_dot_853.proto='tcp udp'
+        uci set firewall.block_dot_853.dest_port='853'
+        uci set firewall.block_dot_853.target='REJECT'
+    fi
     uci commit firewall
 fi
 
