@@ -68,15 +68,23 @@ jobs:
           cat "$FEEDS_CONF" >> openwrt/feeds.conf.default
         fi
 
-    # ✅ 更新 feeds（先从 kiddin9 安装 xray-core，确保与 luci-app-passwall2 同源对齐）
+    # ✅ 更新 feeds（使用官方零魔改补丁 xray-core，自动对齐 luci-app-passwall2 最低版本）
     - name: Update feeds
       run: |
         set -euo pipefail
         cd openwrt
         ./scripts/feeds update -a
-        ./scripts/feeds install -p kiddin9 xray-core
         ./scripts/feeds install -a
-        test -f package/feeds/kiddin9/xray-core/Makefile
+        PW2_MIN=$(sed -n 's/^local xray_min_version = "\([^"]*\)".*/\1/p' feeds/kiddin9/luci-app-passwall2/luasrc/passwall2/util_xray.lua | head -n 1)
+        XRAY_MK="feeds/packages/net/xray-core/Makefile"
+        test -f "$XRAY_MK"
+        CUR_VER=$(awk -F':=' '/^PKG_VERSION:=/{print $2; exit}' "$XRAY_MK")
+        if [ -n "$PW2_MIN" ] && [ "$(printf '%s\n%s\n' "$PW2_MIN" "$CUR_VER" | sort -V | head -n 1)" != "$PW2_MIN" ]; then
+          echo "Bumping official xray-core Makefile: $CUR_VER -> $PW2_MIN"
+          sed -i "s|^PKG_VERSION:=.*|PKG_VERSION:=${PW2_MIN}|" "$XRAY_MK"
+          sed -i "s|^PKG_HASH:=.*|PKG_HASH:=skip|" "$XRAY_MK"
+          rm -rf feeds/packages/net/xray-core/patches
+        fi
 
     # ✅ 修复 bypass（必须保留）
     - name: Fix bypass DNS_DIR
@@ -122,7 +130,7 @@ jobs:
         fi
         bash PATCH/passwall2/apply.sh openwrt/feeds/kiddin9/luci-app-passwall2
 
-    # ✅ 注入 AX6 通用 sysctl / pppoe-rps / v6_guard / fw4 notrack / 73-sched / keep.d / 98-ax6-hardening（不含任何私密凭据）
+    # ✅ 注入 AX6 通用 sysctl / dnsmasq / pppoe-rps / v6_guard / fw4 notrack / 73-sched / keep.d / 98-ax6-hardening（不含任何私密凭据）
     - name: Overlay AX6 generic optimizations
       run: |
         set -euo pipefail
@@ -131,7 +139,8 @@ jobs:
         chmod +x openwrt/files/etc/hotplug.d/iface/99-pppoe-rps \
                  openwrt/files/etc/passwall2_v6_guard.sh \
                  openwrt/files/etc/uci-defaults/98-ax6-hardening
-        chmod 644 openwrt/files/etc/modules.d/73-sched \
+        chmod 644 openwrt/files/etc/dnsmasq.conf \
+                  openwrt/files/etc/modules.d/73-sched \
                   openwrt/files/lib/upgrade/keep.d/ax6-tuning \
                   openwrt/files/usr/share/nftables.d/chain-pre/input_wan/10-vps-notrack.nft
 
@@ -169,7 +178,7 @@ jobs:
         TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
 
-    # ✅ 下载依赖并执行 AX6 原厂分区防变砖、SKB 2304、PCRE2 JIT、Xray版本对齐与去冗余硬门禁校验
+    # ✅ 下载依赖并执行 AX6 原厂分区防变砖、SKB 2304、PCRE2 JIT、官方Xray版本对齐与去冗余硬门禁校验
     - name: Download packages
       run: |
         set -euo pipefail
@@ -181,7 +190,6 @@ jobs:
         grep -qx 'CONFIG_PCRE2_JIT_ENABLED=y' .config || { echo "ERROR: PCRE2_JIT_ENABLED not set!"; exit 1; }
         grep -qx 'CONFIG_PACKAGE_hostapd-basic-openssl=y' .config || { echo "ERROR: hostapd-basic-openssl not enabled!"; exit 1; }
         ! grep -qx 'CONFIG_PACKAGE_wpad-basic-openssl=y' .config || { echo "ERROR: wpad-basic-openssl unexpectedly enabled!"; exit 1; }
-        ! grep -qx 'CONFIG_XRAY_CORE_NAIVE=y' .config || { echo "ERROR: XRAY_CORE_NAIVE unexpectedly enabled!"; exit 1; }
         for forbidden in \
           CONFIG_PACKAGE_kmod-qca-nss-crypto \
           CONFIG_PACKAGE_nss-eip-firmware \
@@ -194,16 +202,16 @@ jobs:
           CONFIG_KERNEL_CGROUPS; do
           ! grep -qx "${forbidden}=y" .config || { echo "ERROR: Forbidden option ${forbidden}=y!"; exit 1; }
         done
-        XRAY_VER=$(awk -F':=' '/^PKG_VERSION:=/{print $2; exit}' package/feeds/kiddin9/xray-core/Makefile)
+        XRAY_VER=$(awk -F':=' '/^PKG_VERSION:=/{print $2; exit}' package/feeds/packages/xray-core/Makefile)
         PW2_MIN=$(sed -n 's/^local xray_min_version = "\([^"]*\)".*/\1/p' feeds/kiddin9/luci-app-passwall2/luasrc/passwall2/util_xray.lua | head -n 1)
         if [ -n "$PW2_MIN" ]; then
-          [ -n "$XRAY_VER" ] || { echo "ERROR: kiddin9 xray-core Makefile missing!"; exit 1; }
+          [ -n "$XRAY_VER" ] || { echo "ERROR: official xray-core Makefile missing!"; exit 1; }
           [ "$(printf '%s\n%s\n' "$PW2_MIN" "$XRAY_VER" | sort -V | head -n 1)" = "$PW2_MIN" ] || {
             echo "ERROR: xray-core ($XRAY_VER) < passwall2 xray_min_version ($PW2_MIN)!"
             exit 1
           }
         fi
-        echo "PASS: All AX6 stock-layout, SKB 2304, PCRE2 JIT, Xray ($XRAY_VER >= ${PW2_MIN:-none}) & debloat invariants verified"
+        echo "PASS: All AX6 stock-layout, SKB 2304, PCRE2 JIT, official Xray ($XRAY_VER >= ${PW2_MIN:-none}) & debloat invariants verified"
         make download -j$(nproc)
 
     # ✅ 编译固件

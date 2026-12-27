@@ -1,3 +1,4 @@
+/etc/dnsmasq.conf
 /etc/sysctl.conf
 /etc/hotplug.d/iface/99-pppoe-rps
 /etc/passwall2_v6_guard.sh
