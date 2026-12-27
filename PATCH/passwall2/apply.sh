@@ -76,9 +76,9 @@ grep -q 'china-dns \${_up}' "$APP_SH"
 
 # 6. Only launch lease2hosts.sh polling daemon when ACL is enabled
 if ! grep -q 'acl_enable_lease2hosts' "$APP_SH"; then
-  sed -i 's|^\([[:space:]]*\)\$APP_PATH/lease2hosts\.sh > /dev/null 2>&1 &$|\1[ "$(config_n_get @global[0] acl_enable 0)" = "1" ] \&\& { $APP_PATH/lease2hosts.sh > /dev/null 2>&1 \& } # acl_enable_lease2hosts|' "$APP_SH"
+  sed -i 's|^\([[:space:]]*\)\$APP_PATH/lease2hosts\.sh > /dev/null 2>&1 &$|\1[ "$(config_n_get @global[0] acl_enable 0)" = "1" ] \&\& { $APP_PATH/lease2hosts.sh > /dev/null 2>\&1 \& } # acl_enable_lease2hosts|' "$APP_SH"
 fi
-grep -q 'acl_enable_lease2hosts' "$APP_SH"
+grep -qF '$APP_PATH/lease2hosts.sh > /dev/null 2>&1 & } # acl_enable_lease2hosts' "$APP_SH"
 sh -n "$APP_SH"
 
 echo "PASS: PassWall2 build-time patches applied and verified"

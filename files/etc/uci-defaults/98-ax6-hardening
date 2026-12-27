@@ -50,13 +50,31 @@ if [ -f /etc/config/firewall ]; then
     uci commit firewall
 fi
 
-# 7. Wi-Fi client compatibility (Xiaomi 8 series reconnect stability; respects user backup)
+# 7. Wi-Fi client compatibility (Option B: sae-mixed + ieee80211w=1 + beacon_prot=0; never force ieee80211w=0 on SAE/WPA3)
 if [ -f /etc/config/wireless ]; then
     for iface in $(uci show wireless 2>/dev/null | awk -F'[.=]' '/=wifi-iface$/ {print $2}'); do
         [ -n "$(uci -q get wireless.${iface}.disassoc_low_ack)" ] || uci set "wireless.${iface}.disassoc_low_ack=0"
-        [ -n "$(uci -q get wireless.${iface}.ieee80211w)" ] || uci set "wireless.${iface}.ieee80211w=0"
+        enc=$(uci -q get "wireless.${iface}.encryption")
+        mfp=$(uci -q get "wireless.${iface}.ieee80211w")
+        case "$enc" in
+            sae-mixed)
+                [ -z "$mfp" -o "$mfp" = "0" ] && uci set "wireless.${iface}.ieee80211w=1"
+                [ -n "$(uci -q get wireless.${iface}.beacon_prot)" ] || uci set "wireless.${iface}.beacon_prot=0"
+                ;;
+            sae|owe|wpa3|wpa3-mixed|wpa3-192)
+                [ "$mfp" = "0" ] && uci -q delete "wireless.${iface}.ieee80211w"
+                ;;
+            psk2|psk-mixed|psk|wpa2|wpa)
+                [ -n "$mfp" ] || uci set "wireless.${iface}.ieee80211w=0"
+                ;;
+        esac
     done
     uci commit wireless
+fi
+
+# 8. Silence false base-files/kernel apk updates (incompatible with custom NSS + SKB 2304 vermagic)
+if [ -f /etc/apk/repositories.d/distfeeds.list ]; then
+    sed -i 's|^https://downloads\.immortalwrt\.org/.*/targets/qualcommax/ipq807x/packages/packages\.adb$|# &|' /etc/apk/repositories.d/distfeeds.list
 fi
 
 sync

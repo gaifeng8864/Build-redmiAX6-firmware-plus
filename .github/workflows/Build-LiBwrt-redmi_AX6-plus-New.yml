@@ -68,13 +68,12 @@ jobs:
           cat "$FEEDS_CONF" >> openwrt/feeds.conf.default
         fi
 
-    # ✅ 更新 feeds（使用官方零魔改补丁 xray-core，自动对齐 luci-app-passwall2 最低版本）
+    # ✅ 更新 feeds（使用官方零魔改补丁 xray-core，自动对齐 luci-app-passwall2 最低版本并重建索引）
     - name: Update feeds
       run: |
         set -euo pipefail
         cd openwrt
         ./scripts/feeds update -a
-        ./scripts/feeds install -a
         PW2_MIN=$(sed -n 's/^local xray_min_version = "\([^"]*\)".*/\1/p' feeds/kiddin9/luci-app-passwall2/luasrc/passwall2/util_xray.lua | head -n 1)
         XRAY_MK="feeds/packages/net/xray-core/Makefile"
         test -f "$XRAY_MK"
@@ -84,7 +83,9 @@ jobs:
           sed -i "s|^PKG_VERSION:=.*|PKG_VERSION:=${PW2_MIN}|" "$XRAY_MK"
           sed -i "s|^PKG_HASH:=.*|PKG_HASH:=skip|" "$XRAY_MK"
           rm -rf feeds/packages/net/xray-core/patches
+          ./scripts/feeds update -i
         fi
+        ./scripts/feeds install -a
 
     # ✅ 修复 bypass（必须保留）
     - name: Fix bypass DNS_DIR
@@ -143,8 +144,11 @@ jobs:
                   openwrt/files/etc/modules.d/73-sched \
                   openwrt/files/lib/upgrade/keep.d/ax6-tuning \
                   openwrt/files/usr/share/nftables.d/chain-pre/input_wan/10-vps-notrack.nft
+        sh -n openwrt/files/etc/hotplug.d/iface/99-pppoe-rps
+        sh -n openwrt/files/etc/passwall2_v6_guard.sh
+        sh -n openwrt/files/etc/uci-defaults/98-ax6-hardening
 
-    # ✅ WiFi 修复（根因方案：仅设置密码）
+    # ✅ WiFi 修复（仅在默认无密码时设置 psk2 + 12345678，保留配置升级不覆盖已有加密与密码）
     - name: Fix WiFi (set password)
       run: |
         mkdir -p openwrt/files/etc/uci-defaults
@@ -153,8 +157,10 @@ jobs:
         #!/bin/sh
 
         for iface in $(uci show wireless | grep "=wifi-iface" | cut -d'.' -f2 | cut -d'=' -f1); do
-            uci set wireless.$iface.encryption='psk2'
-            uci set wireless.$iface.key='12345678'
+            if [ -z "$(uci -q get wireless.$iface.key)" ]; then
+                uci set wireless.$iface.encryption='psk2'
+                uci set wireless.$iface.key='12345678'
+            fi
         done
 
         uci commit wireless
@@ -163,6 +169,7 @@ jobs:
         EOF
 
         chmod +x openwrt/files/etc/uci-defaults/99-wifi-password
+        sh -n openwrt/files/etc/uci-defaults/99-wifi-password
 
     # ✅ 加载配置（启用 kmod-sched 以提供 sch_fq.ko）
     - name: Load config

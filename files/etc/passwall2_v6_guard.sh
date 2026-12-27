@@ -131,7 +131,7 @@ patch_passwall2_files() {
         changed=1
     fi
     if [ -f /usr/share/passwall2/app.sh ] && ! grep -q 'acl_enable_lease2hosts' /usr/share/passwall2/app.sh; then
-        sed -i 's|^\([[:space:]]*\)\$APP_PATH/lease2hosts\.sh > /dev/null 2>&1 &$|\1[ "$(config_n_get @global[0] acl_enable 0)" = "1" ] \&\& { $APP_PATH/lease2hosts.sh > /dev/null 2>&1 \& } # acl_enable_lease2hosts|' /usr/share/passwall2/app.sh
+        sed -i 's|^\([[:space:]]*\)\$APP_PATH/lease2hosts\.sh > /dev/null 2>&1 &$|\1[ "$(config_n_get @global[0] acl_enable 0)" = "1" ] \&\& { $APP_PATH/lease2hosts.sh > /dev/null 2>\&1 \& } # acl_enable_lease2hosts|' /usr/share/passwall2/app.sh
         changed=1
     fi
     return $changed
